@@ -1,4 +1,4 @@
-// Controls the Spotify app through its scripting interface, without a login.
+// Controls the Spotify app through its scripting interface. Search and playlists come from its web interface.
 // The player follows https://github.com/RealSocius/sift-youtube-music, see README.md.
 ObjC.import("AppKit")
 
@@ -13,8 +13,15 @@ const volumeStep = 10
 const maximumSongs = 10
 // As many as fit below the current one.
 const maximumArtistSongs = 5
-const accounts = "https://accounts.spotify.com/api/token"
-const catalog = "https://api.spotify.com/v1/search"
+const maximumPlaylistsInPlayer = 5
+const maximumFoundPlaylists = 2
+const maximumPages = 4
+const songsPerPage = 50
+const secondsPlaylistsStay = 300
+const secondsToLogIn = 300
+const accounts = "https://accounts.spotify.com"
+const api = "https://api.spotify.com/v1"
+const scopes = "playlist-read-private playlist-read-collaborative"
 const dashboard = "https://developer.spotify.com/dashboard"
 const keychainItem = "sift-spotify"
 
@@ -37,6 +44,12 @@ const commands = {
   play: playSong,
   setup: () => ({ view: setupForm() }),
   connect: connectSearch,
+  playlists: showPlaylists,
+  songs: showPlaylistSongs,
+  "play-playlist": playPlaylist,
+  login: startLogin,
+  "finish-login": finishLogin,
+  logout: logOut,
 }
 
 // Sift adds the arguments of an action to those of the command it belongs to.
@@ -151,6 +164,7 @@ function playerList(track) {
       isConnected
         ? artistSection(track.artist, (artistSongs ?? []).filter(({ title }) => title !== track.title), controls)
         : { items: [setupItem(controls)] },
+      ...(isConnected ? [playlistSection(controls)] : []),
     ],
   }
 }
@@ -174,6 +188,7 @@ function closedList() {
         }],
       },
       isConnected ? artistSection(artist, songs) : { items: [setupItem()] },
+      ...(isConnected ? [playlistSection()] : []),
     ],
   }
 }
@@ -295,6 +310,7 @@ function findSongs() {
     view: {
       type: "list",
       sections: [
+        { title: "Your playlists", items: findPlaylists(query).map((playlist) => playlistItem(playlist)) },
         { title: `Songs for “${query}”`, items: songs.map((song) => songItem(song)) },
         { items: [searchItem(query)] },
       ],
@@ -334,23 +350,25 @@ function searchSongs(query) {
   // Leaves out what can't be played there.
   if (!country.isNil()) options.push(`market=${encodeURIComponent(country.js)}`)
 
-  const url = `${catalog}?${options.join("&")}`
-  let answer = request([`url = "${url}"`, `header = "Authorization: Bearer ${readToken()}"`])
-  if (answer.status === 401) {
-    // Spotify may end it early.
-    saveJSON("token.json", {})
-    answer = request([`url = "${url}"`, `header = "Authorization: Bearer ${readToken()}"`])
-  }
-  if (answer.status === 403) throw new Error("Spotify refused the search. The account of the key needs Premium")
-  if (answer.status === 429) throw new Error("Too many searches. Try again later")
-  if (answer.status !== 200) throw new Error("Spotify couldn’t be searched")
-  return JSON.parse(answer.body).tracks.items.filter(Boolean).map(readSong)
+  return ask(`search?${options.join("&")}`, readToken).tracks.items.filter(Boolean).map(readSong)
 }
+
+// `readToken` gives a new one if it is told that the last one no longer works.
+function ask(path, readToken) {
+  const send = (token) => request([`url = "${api}/${path}"`, `header = "Authorization: Bearer ${token}"`])
+  let answer = send(readToken())
+  if (answer.status === 401) answer = send(readToken(true))
+  if (answer.status === 200) return JSON.parse(answer.body)
+  throw new Error({
+    403: "Spotify refused this. The account of the key needs Premium",
+    404: "Spotify doesn’t give this to other programs",
+    429: "Too many requests to Spotify. Try again later",
+  }[answer.status] ?? "Spotify couldn’t be reached")
+}
+
 
 function readSong({ uri, name, artists, album, duration_ms: duration }) {
   const seconds = Math.round(duration / 1000)
-  // The smallest one that is still sharp.
-  const cover = album.images.filter(({ width }) => width >= 80).sort((a, b) => a.width - b.width)[0]
   return {
     uri,
     title: name,
@@ -358,21 +376,35 @@ function readSong({ uri, name, artists, album, duration_ms: duration }) {
     album: album.name,
     albumURI: album.uri,
     length: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`,
-    coverURL: cover?.url,
+    coverURL: smallestCover(album.images),
   }
 }
 
-// Goes on with the rest of the album.
-function playSong(uri, albumURI) {
-  if (!/^spotify:track:\w+$/.test(uri) || !/^spotify:album:\w+$/.test(albumURI)) throw new Error("That isn’t a song")
+// That is still sharp. Those of some playlists have no size.
+const smallestCover = (images) =>
+  ((images ?? []).filter(({ width }) => width >= 80).sort((a, b) => a.width - b.width)[0] ?? images?.[0])?.url
+
+// Goes on with the rest of the album or playlist.
+function playSong(uri, contextURI) {
+  if (!/^spotify:track:\w+$/.test(uri) || !/^spotify:(album|playlist):\w+$/.test(contextURI)) throw new Error("That isn’t a song")
+  return start((app) => app.playTrack(uri, { inContext: contextURI }), (track) => track.uri === uri)
+}
+
+function playPlaylist(uri) {
+  if (!/^spotify:playlist:\w+$/.test(uri)) throw new Error("That isn’t a playlist")
+  return start((app) => app.playTrack(uri), () => false)
+}
+
+function start(play, isIt) {
   startInBackground()
-  spotify().playTrack(uri, { inContext: albumURI })
+  const before = readTrack()
+  play(spotify())
 
   let track = null
   // Spotify may play another version of the same song.
   const isStarted = waitUntil(changeChecks, () => {
     track = readTrack()
-    return track?.isPlaying && (track.uri === uri || track.position < 2)
+    return track?.isPlaying && (isIt(track) || track.uri !== before?.uri || track.position < 2)
   })
   return isStarted ? { message: { text: `Playing ${track.title}`, style: "success" } } : failure("The song hasn’t started yet")
 }
@@ -410,11 +442,11 @@ const setupForm = () => ({
       type: "note",
       title: "Get a key",
       help: "1. Sign in at developer.spotify.com/dashboard with an account that has Premium.\n"
-        + "2. Choose Create app. Any name works. As redirect URI, enter http://127.0.0.1:8000/callback. Nothing uses it.\n"
+        + "2. Choose Create app. Any name works. As redirect URI, enter exactly http://127.0.0.1:8000/callback.\n"
         + "3. Copy the Client ID and the Client Secret here.",
     },
     { id: "id", type: "text", title: "Client ID" },
-    { id: "secret", type: "password", title: "Client Secret", help: "Stays in the keychain of this Mac. It can only search, not see your account." },
+    { id: "secret", type: "password", title: "Client Secret", help: "Stays in the keychain of this Mac. On its own it can only search, not see your account." },
   ],
   submit: { title: "Connect", run: ["connect"] },
 })
@@ -425,40 +457,281 @@ function connectSearch() {
   if (!isKey(key)) return failure("Both consist of 32 letters and digits. Copy them again")
 
   requestToken(key)
-  // Through standard input, because others could see the options of a program.
-  runProgram("/usr/bin/security", ["-i"], `add-generic-password -U -a search -s ${keychainItem} -w ${key}\n`)
-  if (readKey() !== key) throw new Error("The keychain didn’t take the key")
+  saveSecret("search", key)
   return { message: { text: "Connected. Type to find songs", style: "success" } }
 }
 
 const isKey = (text) => /^[0-9a-f]{32}:[0-9a-f]{32}$/i.test(text)
 
 function readKey() {
-  const key = runProgram("/usr/bin/security", ["find-generic-password", "-a", "search", "-s", keychainItem, "-w"])?.trim()
+  const key = readSecret("search")
   return key && isKey(key) ? key : null
 }
 
-function readToken() {
+function readToken(isOutdated = false) {
   const { token, expires } = readJSON("token.json")
-  if (token && expires > Date.now()) return token
+  if (!isOutdated && token && expires > Date.now()) return token
   const key = readKey()
   // Forgotten once it no longer works, so that Sift offers to set up the search again.
-  return requestToken(key, () => runProgram("/usr/bin/security", ["delete-generic-password", "-a", "search", "-s", keychainItem]))
+  return requestToken(key, () => forgetSecret("search"))
 }
 
 function requestToken(key, onUnknown = () => {}) {
-  const { status, body } = request([`url = "${accounts}"`, `user = "${key}"`, 'data = "grant_type=client_credentials"'])
+  const { status, body } = request([`url = "${accounts}/api/token"`, `user = "${key}"`, 'data = "grant_type=client_credentials"'])
   if (status === 400 || status === 401) {
     onUnknown()
     throw new Error("Spotify doesn’t know this key. Check the Client ID and the Client Secret")
   }
-  if (status !== 200) throw new Error("Spotify couldn’t be reached")
+  return saveToken("token.json", status, body).token
+}
 
-  const { access_token: token, expires_in: seconds } = JSON.parse(body)
+function saveToken(name, status, body) {
+  if (status !== 200) throw new Error("Spotify couldn’t be reached")
+  const { access_token: token, expires_in: seconds, refresh_token: refreshToken } = JSON.parse(body)
   if (!/^[\w\-.]+$/.test(token)) throw new Error("Spotify gave an unexpected answer")
-  // A minute early, so that it doesn't end during a search.
-  saveJSON("token.json", { token, expires: Date.now() + (seconds - 60) * 1000 })
+  // A minute early, so that it doesn't end while it is in use.
+  saveJSON(name, { token, expires: Date.now() + (seconds - 60) * 1000 })
+  return { token, refreshToken }
+}
+
+// Asked for only once in a run, because the keychain takes a moment.
+const knownSecrets = {}
+
+function readSecret(name) {
+  knownSecrets[name] ??= { secret: runProgram("/usr/bin/security", ["find-generic-password", "-a", name, "-s", keychainItem, "-w"])?.trim() ?? null }
+  return knownSecrets[name].secret
+}
+
+// Through standard input, because others could see the options of a program.
+function saveSecret(name, secret) {
+  runProgram("/usr/bin/security", ["-i"], `add-generic-password -U -a ${name} -s ${keychainItem} -w ${secret}\n`)
+  delete knownSecrets[name]
+  if (readSecret(name) !== secret) throw new Error("The keychain didn’t take the key")
+}
+
+function forgetSecret(name) {
+  runProgram("/usr/bin/security", ["delete-generic-password", "-a", name, "-s", keychainItem])
+  delete knownSecrets[name]
+}
+
+// MARK: Account
+
+// Opens Spotify's login in the browser. Waiting for it takes longer than Sift lets an action run.
+function startLogin() {
+  if (readKey() === null) return { view: setupForm() }
+  saveJSON("login.json", {})
+  const task = $.NSTask.alloc.init
+  task.executableURL = $.NSURL.fileURLWithPath("/usr/bin/osascript")
+  task.arguments = ["-l", "JavaScript", "spotify.js", "player", "finish-login"]
+  // Otherwise Sift would wait for it to end.
+  for (const stream of ["standardInput", "standardOutput", "standardError"]) task[stream] = $.NSFileHandle.fileHandleWithNullDevice
+  if (!task.launchAndReturnError($())) return failure("The login didn’t start")
+  return { message: { text: "Go on in your browser", style: "success" } }
+}
+
+function finishLogin() {
+  try {
+    logIn()
+  } catch (error) {
+    saveJSON("login.json", { problem: String(error.message || error) })
+  }
+  return {}
+}
+
+// The login for programs on a Mac (PKCE): only who started it can finish it.
+function logIn() {
+  const [id] = readKey().split(":")
+  const verifier = randomText() + randomText()
+  const state = randomText()
+  // Spotify accepts any port, as long as the rest is as in the dashboard.
+  const port = 49152 + Math.floor(Math.random() * 16000)
+  const redirect = encodeURIComponent(`http://127.0.0.1:${port}/callback`)
+
+  const pipe = $.NSPipe.pipe
+  const server = $.NSTask.alloc.init
+  server.executableURL = $.NSURL.fileURLWithPath("/usr/bin/perl")
+  server.arguments = ["login.pl", String(port), String(secondsToLogIn)]
+  server.standardOutput = pipe
+  if (!server.launchAndReturnError($())) throw new Error("The login didn’t start")
+  open($.NSURL.URLWithString(
+    `${accounts}/authorize?client_id=${id}&response_type=code&redirect_uri=${redirect}&state=${state}`
+      + `&scope=${encodeURIComponent(scopes)}&code_challenge_method=S256&code_challenge=${challenge(verifier)}`,
+  ))
+  const answer = $.NSString.alloc.initWithDataEncoding(pipe.fileHandleForReading.readDataToEndOfFile, $.NSUTF8StringEncoding).js
+
+  const values = Object.fromEntries(answer.split("&").map((part) => part.split("=").map(decodeURIComponent)))
+  if (!answer) throw new Error("The login took too long. Try again")
+  if (values.state !== state || !/^[\w-]+$/.test(values.code ?? "")) throw new Error("Spotify didn’t connect the account. Try again")
+
+  requestAccountToken(["grant_type=authorization_code", `code=${values.code}`, `redirect_uri=${redirect}`, `client_id=${id}`, `code_verifier=${verifier}`])
+  saveJSON("playlists.json", {})
+}
+
+const randomText = () => $.NSUUID.UUID.UUIDString.js.replaceAll("-", "").toLowerCase()
+
+// The SHA-256 of the text, as Base64 for addresses.
+function challenge(text) {
+  const hash = runProgram("/usr/bin/shasum", ["-a", "256"], text).slice(0, 64)
+  const bytes = hash.match(/../g).map((byte) => parseInt(byte, 16))
+  const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+  let encoded = ""
+  for (let start = 0; start < bytes.length; start += 3) {
+    const [first, second = 0, third = 0] = bytes.slice(start, start + 3)
+    const group = (first << 16) | (second << 8) | third
+    encoded += [18, 12, 6, 0].map((shift) => letters[(group >> shift) & 63]).join("")
+  }
+  // 32 bytes are 43 letters.
+  return encoded.slice(0, 43)
+}
+
+function requestAccountToken(values) {
+  const { status, body } = request([`url = "${accounts}/api/token"`, ...values.map((value) => `data = "${value}"`)])
+  if (status === 400 && JSON.parse(body).error === "invalid_grant") {
+    forgetSecret("account")
+    throw new Error("The login has expired. Connect your account again")
+  }
+  const { token, refreshToken } = saveToken("account.json", status, body)
+  // Spotify may replace it each time.
+  if (refreshToken) {
+    if (!/^[\w\-.]+$/.test(refreshToken)) throw new Error("Spotify gave an unexpected answer")
+    saveSecret("account", refreshToken)
+  }
   return token
+}
+
+function readAccountToken(isOutdated = false) {
+  const { token, expires } = readJSON("account.json")
+  if (!isOutdated && token && expires > Date.now()) return token
+  const [id] = readKey().split(":")
+  return requestAccountToken(["grant_type=refresh_token", `refresh_token=${readSecret("account")}`, `client_id=${id}`])
+}
+
+const isLoggedIn = () => readKey() !== null && readSecret("account") !== null
+
+function logOut() {
+  forgetSecret("account")
+  for (const name of ["account.json", "playlists.json", "login.json"]) saveJSON(name, {})
+  emptyFolder("playlists")
+  return { message: { text: "Sift no longer sees your playlists", style: "success" } }
+}
+
+// MARK: Playlists
+
+function showPlaylists() {
+  if (!isLoggedIn()) return { view: { ...emptyPlaylists, refresh: 2, sections: [{ items: [loginItem()] }] } }
+
+  const { playlists, isOld } = readPlaylists()
+  return {
+    view: {
+      ...emptyPlaylists,
+      // At once if Sift only has old ones to show.
+      refresh: isOld ? 1 : secondsPlaylistsStay,
+      sections: [{ items: playlists.map((playlist) => playlistItem(playlist)) }],
+    },
+  }
+}
+
+const emptyPlaylists = { type: "list", title: "Spotify Playlists", placeholder: "Search your playlists", emptyText: "No playlists yet", sections: [] }
+
+// Old ones at first, so that the list opens without waiting. The next time, it gets new ones.
+function readPlaylists() {
+  const known = readJSON("playlists.json")
+  if (known.playlists && Date.now() - known.saved < secondsPlaylistsStay * 1000) return { playlists: known.playlists, isOld: false }
+  if (known.playlists && !known.isLoading) {
+    saveJSON("playlists.json", { ...known, isLoading: true })
+    return { playlists: known.playlists, isOld: true }
+  }
+
+  const playlists = askForPages(`me/playlists?limit=${songsPerPage}`).filter(Boolean).map(readPlaylist)
+  downloadCovers(playlists, "playlists", false)
+  saveJSON("playlists.json", { saved: Date.now(), playlists })
+  return { playlists, isOld: false }
+}
+
+function askForPages(path) {
+  const items = []
+  for (let page = 0; page < maximumPages; page++) {
+    const answer = ask(`${path}&offset=${page * songsPerPage}`, readAccountToken)
+    items.push(...answer.items)
+    if (!answer.next) break
+  }
+  return items
+}
+
+const readPlaylist = ({ id, uri, name, owner, images, items, tracks }) => ({
+  id, uri, name, owner: owner?.display_name ?? "", count: (items ?? tracks)?.total, coverURL: smallestCover(images),
+})
+
+function playlistItem({ id, uri, name, owner, count, coverFile }, controls = []) {
+  const songs = count === undefined ? "" : `${count} ${count === 1 ? "song" : "songs"}`
+  return {
+    id: uri,
+    image: coverFile ?? "no-cover",
+    lines: [
+      { left: [{ text: name || "Untitled" }], right: [{ text: songs, color: "secondary" }] },
+      { left: [{ text: owner, color: "secondary" }] },
+    ],
+    actions: [
+      { title: "Play Playlist", run: ["play-playlist", uri] },
+      { title: "Show Songs", run: ["songs", id, name] },
+      // More would not fit in the menu of the player.
+      ...(controls.length ? withoutButtons(controls) : [
+        { title: "Copy Link", shortcut: "cmd+shift+c", copy: { text: `https://open.spotify.com/playlist/${id}` } },
+        { title: "Disconnect Account", confirm: "Sift will no longer see your playlists.", run: ["logout"] },
+      ]),
+    ],
+  }
+}
+
+function showPlaylistSongs(id, name) {
+  if (!/^\w+$/.test(id)) throw new Error("That isn’t a playlist")
+  const songs = askForPages(`playlists/${id}/items?limit=${songsPerPage}`)
+    .map((entry) => entry.item ?? entry.track)
+    // Local files and podcasts can't be started from here.
+    .filter((song) => song?.type === "track" && song.uri.startsWith("spotify:track:"))
+    .map(readSong)
+  downloadCovers(songs, "songs")
+  return {
+    view: {
+      type: "list",
+      title: name,
+      placeholder: `Search in ${name}`,
+      emptyText: "No songs here",
+      sections: [{ title: name, items: songs.map((song, index) => ({ ...songItem({ ...song, albumURI: `spotify:playlist:${id}` }), id: `${index}` })) }],
+    },
+  }
+}
+
+// What Sift knows already, so that nobody has to wait for it.
+const knownPlaylists = () => isLoggedIn() ? readJSON("playlists.json").playlists ?? [] : []
+
+function playlistSection(controls) {
+  if (!isLoggedIn()) return { items: [loginItem(controls)] }
+  let { playlists, hasFailed } = readJSON("playlists.json")
+  if (!playlists && !hasFailed) {
+    try {
+      playlists = readPlaylists().playlists
+    } catch {
+      // The player works without them, and doesn't ask again with every refresh.
+      saveJSON("playlists.json", { hasFailed: true })
+    }
+  }
+  return { title: "Your playlists", items: (playlists ?? []).slice(0, maximumPlaylistsInPlayer).map((playlist) => playlistItem(playlist, controls)) }
+}
+
+const findPlaylists = (query) =>
+  knownPlaylists().filter(({ name }) => name.toLowerCase().startsWith(query.trim().toLowerCase())).slice(0, maximumFoundPlaylists)
+
+function loginItem(controls = []) {
+  const { problem } = readJSON("login.json")
+  return {
+    id: "login",
+    lines: [
+      { left: [{ icon: "music.note.list" }, { text: "Show your playlists" }] },
+      { left: [{ text: problem ?? "Connect your Spotify account in the browser, once", color: problem ? "red" : "secondary" }] },
+    ],
+    actions: [{ title: "Connect Account", run: ["login"] }, ...withoutButtons(controls)],
+  }
 }
 
 // The options contain secrets, so they go through standard input.
@@ -473,7 +746,9 @@ function request(options) {
 
 // MARK: Covers
 
-const coverName = (url) => /^https:\/\/i\.scdn\.co\/image\/([A-Za-z0-9]+)$/.exec(url ?? "")?.[1]
+// Only for Spotify's own pictures, because the addresses come from outside.
+const coverName = (url) =>
+  /^https:\/\/[\w-]+\.(?:scdn\.co|spotifycdn\.com)\/([\w\-./]{1,200})$/.exec(url ?? "")?.[1].replace(/[./]/g, "_")
 
 // Sift only shows pictures that are files. Keeps the one of the current track.
 function cover({ coverURL }) {
@@ -487,16 +762,16 @@ function cover({ coverURL }) {
   return download([{ file, url: coverURL }], 2) ? file : "no-cover"
 }
 
-function downloadCovers(songs, folderName) {
-  const folder = emptyFolder(folderName)
-  // The addresses come from outside, so only Spotify's own pictures.
+function downloadCovers(songs, folderName, isNew = true) {
+  const folder = isNew ? emptyFolder(folderName) : makeFolder(folderName)
   const covered = songs.filter(({ coverURL }) => coverName(coverURL))
   if (!folder || !covered.length) return
 
   for (const song of covered) song.coverFile = `${folder}/${coverName(song.coverURL)}`
   // Songs of the same album share one.
   const files = new Map(covered.map(({ coverFile, coverURL }) => [coverFile, coverURL]))
-  download([...files].map(([file, url]) => ({ file, url })), 3)
+  const missing = [...files].filter(([file]) => !$.NSFileManager.defaultManager.fileExistsAtPath(file))
+  if (missing.length) download(missing.map(([file, url]) => ({ file, url })), 3)
 }
 
 function download(pictures, seconds) {
@@ -515,11 +790,14 @@ function dataFile(name) {
 
 function emptyFolder(name) {
   const folder = dataFile(name)
-  if (!folder) return null
+  if (folder) $.NSFileManager.defaultManager.removeItemAtPathError(folder, $())
+  return makeFolder(name)
+}
 
-  const files = $.NSFileManager.defaultManager
-  files.removeItemAtPathError(folder, $())
-  files.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(folder, true, $(), $())
+function makeFolder(name) {
+  const folder = dataFile(name)
+  if (!folder) return null
+  $.NSFileManager.defaultManager.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(folder, true, $(), $())
   return folder
 }
 
@@ -569,5 +847,5 @@ function explain(error, isPage) {
   const text = error.errorNumber === automationIsDenied
     ? "Allow osascript to control Spotify in System Settings → Privacy & Security → Automation"
     : String(error.message || error)
-  return { view: isPage ? { ...emptyPlayer, emptyText: text } : undefined, ...failure(text) }
+  return { view: isPage ? { ...emptyPlayer, emptyText: text, refresh: 10 } : undefined, ...failure(text) }
 }

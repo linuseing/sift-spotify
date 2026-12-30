@@ -2,7 +2,8 @@
   "name": "Spotify",
   "image": "logo.png",
   "commands": [
-    { "id": "player", "name": "Spotify Player", "symbol": "music.note", "run": ["osascript", "-l", "JavaScript", "spotify.js", "player"] }
+    { "id": "player", "name": "Spotify Player", "symbol": "music.note", "run": ["osascript", "-l", "JavaScript", "spotify.js", "player"] },
+    { "id": "playlists", "name": "Spotify Playlists", "symbol": "music.note.list", "run": ["osascript", "-l", "JavaScript", "spotify.js", "playlists"] }
   ],
   "widgets": [
     { "id": "now", "name": "Spotify", "symbol": "music.note", "run": ["osascript", "-l", "JavaScript", "spotify.js", "now"] }
