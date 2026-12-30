@@ -161,8 +161,8 @@ function showWidget() {
   if (!track) return {}
   const isPlaying = state === "playing"
   const controls = [
-    { title: isPlaying ? "Pause" : "Play", icon: isPlaying ? "pause.fill" : "play.fill", run: ["toggle"] },
     { title: "Previous", icon: "backward.fill", run: ["previous"] },
+    { title: isPlaying ? "Pause" : "Play", icon: isPlaying ? "pause.fill" : "play.fill", run: ["toggle"], default: true },
     { title: "Next", icon: "forward.fill", run: ["next"] },
   ]
   return {
