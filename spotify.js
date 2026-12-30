@@ -4,8 +4,11 @@ ObjC.import("AppKit")
 
 const spotify = () => Application("Spotify")
 const volumeStep = 10
+// Seconds. Sift shows nothing until the cover is there.
+const coverTimeout = 2
 
 const commands = {
+  now: showWidget,
   player: showPlayer,
   toggle: () => change((app) => app.playpause(), (before, now) => now.state !== before.state),
   next: () => change((app) => app.nextTrack(), hasNewTrack),
@@ -54,6 +57,7 @@ function read(app) {
     name: track.name(),
     artist: track.artist(),
     album: track.album(),
+    coverURL: track.artworkUrl(),
     seconds: track.duration() / 1000,
     position: app.playerPosition(),
   }
@@ -80,6 +84,7 @@ function nowPlaying({ state, track }) {
   if (!track) return { id: "now", lines: [{ left: [{ icon, text: "Nothing is playing" }] }], actions: [toggle] }
   return {
     id: "now",
+    image: cover(track),
     lines: [
       { left: [{ text: track.name }], right: [{ tag: isPlaying ? "Playing" : "Paused", color: isPlaying ? "green" : "secondary" }] },
       {
@@ -145,6 +150,68 @@ function closedList() {
 }
 
 const emptyList = (emptyText) => ({ type: "list", title: "Spotify", emptyText, sections: [] })
+
+// MARK: Widget
+
+// Versions of Sift without widgets never ask for this.
+function showWidget() {
+  // Nothing to show, so Sift leaves the widget out.
+  if (!isInstalled() || !spotify().running()) return {}
+  const { state, track } = read(spotify())
+  if (!track) return {}
+  const isPlaying = state === "playing"
+  const controls = [
+    { title: isPlaying ? "Pause" : "Play", icon: isPlaying ? "pause.fill" : "play.fill", run: ["toggle"] },
+    { title: "Previous", icon: "backward.fill", run: ["previous"] },
+    { title: "Next", icon: "forward.fill", run: ["next"] },
+  ]
+  return {
+    widget: {
+      image: cover(track),
+      lines: [
+        { left: [{ text: track.name }] },
+        { left: [{ text: track.artist || track.album, color: "secondary" }] },
+        ...progress(track, isPlaying),
+      ],
+      actions: [...controls, ...links(track)],
+      // Sooner if the track ends before that.
+      refresh: isPlaying ? Math.min(5, Math.max(1, track.seconds - track.position + 0.5)) : 5,
+    },
+  }
+}
+
+function progress({ position, seconds }, isPlaying) {
+  if (!(seconds > 0)) return []
+  const clock = isPlaying ? "running" : "paused"
+  return [{ left: [{ progress: { value: position, total: seconds, clock }, color: "green" }] }]
+}
+
+// MARK: Cover
+
+// Sift only shows pictures that are files. Keeps the one of the current track.
+function cover({ coverURL }) {
+  const data = $.NSProcessInfo.processInfo.environment.objectForKey("SIFT_DATA")
+  const name = /^https:\/\/.*\/([A-Za-z0-9]+)$/.exec(coverURL || "")?.[1]
+  // A picture that doesn't exist, so that Sift shows a symbol.
+  if (data.isNil() || !name) return "no-cover"
+  const files = $.NSFileManager.defaultManager
+  const folder = `${data.js}/covers`
+  const file = `${folder}/${name}`
+  if (files.fileExistsAtPath(file)) return file
+  files.removeItemAtPathError(folder, $())
+  files.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(folder, true, $(), $())
+  return download(coverURL, file) ? file : "no-cover"
+}
+
+function download(url, file) {
+  const curl = $.NSTask.alloc.init
+  curl.executableURL = $.NSURL.fileURLWithPath("/usr/bin/curl")
+  // --remove-on-error, because half a picture would stay until the next track.
+  curl.arguments = ["-q", "-fsS", "--proto", "=https", "--max-time", String(coverTimeout), "--remove-on-error", "-o", file, url]
+  if (!curl.launchAndReturnError($())) return false
+  curl.waitUntilExit
+  return curl.terminationStatus === 0
+}
 
 // MARK: Changes
 

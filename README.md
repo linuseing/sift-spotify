@@ -16,6 +16,12 @@ git clone https://github.com/linuseing/sift-spotify ~/.config/sift/plugins/sift-
 
 The first time, macOS asks whether `osascript` may control Spotify. That is the program that runs this plugin.
 
+## Now playing
+
+To see the current track whenever you open Sift, turn on **Now Playing** under **Widgets** in Sift's plugin settings. It shows the cover, title, artist, and progress, with buttons to play or pause and to change the track. From the first result, <kbd>↑</kbd> moves to it, and <kbd>↩</kbd> plays or pauses. While Spotify is closed, it isn't there.
+
+This needs a version of Sift with widgets. Everything else also works without.
+
 ## Use
 
 | Search for | Get |
@@ -27,7 +33,7 @@ On the current track, <kbd>⌘</kbd> <kbd>O</kbd> shows it in Spotify and <kbd>�
 
 ## Good to know
 
-- The plugin stores nothing and doesn't go online itself.
+- The plugin goes online only to get the cover of the current track from Spotify. It keeps that one picture, and nothing else.
 - If you said no when macOS asked, allow it in System Settings → Privacy & Security → Automation.
 
 ## License

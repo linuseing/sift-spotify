@@ -3,5 +3,8 @@
   "commands": [
     { "id": "player", "name": "Spotify Player", "symbol": "music.note", "run": ["osascript", "-l", "JavaScript", "spotify.js", "player"] },
     { "id": "search", "name": "Search Spotify", "symbol": "music.note.list", "run": ["osascript", "-l", "JavaScript", "spotify.js", "search"] }
+  ],
+  "widgets": [
+    { "id": "now", "name": "Now Playing", "symbol": "music.note", "run": ["osascript", "-l", "JavaScript", "spotify.js", "now"] }
   ]
 }
