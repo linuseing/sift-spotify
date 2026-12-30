@@ -6,7 +6,7 @@ See what is playing in Spotify, control it, and search for songs, all in [Sift](
 - <kbd>←</kbd> previous, <kbd>→</kbd> next, and <kbd>Space</kbd> to play or pause, while the search field is empty.
 - <kbd>⌘</kbd> <kbd>K</kbd> shows everything else, such as skipping 10 seconds, shuffle, repeat, and the volume of Spotify.
 - `spotify playlists` shows your playlists, if you connect your account. <kbd>↩</kbd> plays one, <kbd>⌘</kbd> <kbd>↩</kbd> shows its songs.
-- The widget shows the current song above your favorites.
+- The widget shows the current song above your favorites. With <kbd>↑</kbd> you get there, <kbd>↩</kbd> opens the player, and <kbd>Space</kbd> plays or pauses. In Sift 0.9.0 and earlier, <kbd>↩</kbd> opens Spotify instead.
 
 ## Install
 

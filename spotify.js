@@ -281,8 +281,9 @@ function showWidget() {
   // Nothing to show, so Sift leaves the widget out.
   if (!track) return {}
 
-  // Their shortcuts belong to the player.
+  // The arrow keys lead to the other widgets, and Return to the player.
   const [previous, toggle, next] = playerControls(track).map(({ shortcut, ...control }) => control)
+  const openPlayer = { title: "Open Player", command: "player", run: ["show"], default: true }
   return {
     widget: {
       image: cover(track),
@@ -291,7 +292,7 @@ function showWidget() {
         { left: [{ text: credits(track), color: "secondary" }] },
         ...progress(track),
       ],
-      actions: [previous, toggle, next, { title: "Show Spotify", shortcut: "cmd+o", run: ["show"] }, ...copyLink(track.uri)],
+      actions: [previous, { ...toggle, shortcut: "space", default: false }, next, openPlayer, { title: "Show Spotify", shortcut: "cmd+o", run: ["show"] }, ...copyLink(track.uri)],
       refresh: secondsToRefresh(track),
     },
   }
