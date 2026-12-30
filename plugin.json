@@ -3,7 +3,8 @@
   "image": "logo.png",
   "commands": [
     { "id": "player", "name": "Spotify Player", "symbol": "music.note", "run": ["osascript", "-l", "JavaScript", "spotify.js", "player"] },
-    { "id": "playlists", "name": "Spotify Playlists", "symbol": "music.note.list", "run": ["osascript", "-l", "JavaScript", "spotify.js", "playlists"] }
+    { "id": "playlists", "name": "Spotify Playlists", "symbol": "music.note.list", "run": ["osascript", "-l", "JavaScript", "spotify.js", "playlists"] },
+    { "id": "queue", "name": "Spotify Queue", "symbol": "text.line.first.and.arrowtriangle.forward", "run": ["osascript", "-l", "JavaScript", "spotify.js", "queue"] }
   ],
   "widgets": [
     { "id": "now", "name": "Spotify", "symbol": "music.note", "run": ["osascript", "-l", "JavaScript", "spotify.js", "now"] }

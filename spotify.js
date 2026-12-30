@@ -13,6 +13,9 @@ const volumeStep = 10
 const maximumSongs = 10
 // As many as fit below the current one.
 const maximumArtistSongs = 5
+const maximumQueueInPlayer = 5
+const secondsQueueStays = 30
+const secondsUntilQueued = 0.5
 const maximumPlaylistsInPlayer = 5
 const maximumFoundPlaylists = 2
 const maximumPages = 4
@@ -21,7 +24,7 @@ const secondsPlaylistsStay = 300
 const secondsToLogIn = 300
 const accounts = "https://accounts.spotify.com"
 const api = "https://api.spotify.com/v1"
-const scopes = "playlist-read-private playlist-read-collaborative"
+const scopes = "playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state"
 const dashboard = "https://developer.spotify.com/dashboard"
 const keychainItem = "sift-spotify"
 
@@ -44,6 +47,9 @@ const commands = {
   play: playSong,
   setup: () => ({ view: setupForm() }),
   connect: connectSearch,
+  queue: showQueue,
+  enqueue: addToQueue,
+  skip: skipSongs,
   playlists: showPlaylists,
   songs: showPlaylistSongs,
   "play-playlist": playPlaylist,
@@ -161,6 +167,7 @@ function playerList(track) {
     refresh: artistSongs ? secondsToRefresh(track) : 1,
     sections: [
       { items: [nowPlaying(track, controls)] },
+      ...(isLoggedIn() ? [queueSection(track, controls)] : []),
       isConnected
         ? artistSection(track.artist, (artistSongs ?? []).filter(({ title }) => title !== track.title), controls)
         : { items: [setupItem(controls)] },
@@ -335,13 +342,14 @@ function songItem(song, controls = []) {
     ],
     actions: [
       { title: "Play Song", run: ["play", song.uri, song.albumURI] },
-      ...copyLink(song.uri),
-      ...withoutButtons(controls),
+      ...(isLoggedIn() ? [{ title: "Add to Queue", shortcut: "cmd+shift+a", run: ["enqueue", song.uri, song.title] }] : []),
+      // More would not fit in the menu of the player.
+      ...(controls.length ? withoutButtons(controls) : copyLink(song.uri)),
     ],
   }
 }
 
-// Return belongs to the row itself, and so does its link.
+// Return belongs to the row itself. The link would be the one of the current song.
 const withoutButtons = (controls) =>
   controls.filter(({ copy }) => !copy).map(({ title, shortcut, run }) => ({ title, shortcut, run }))
 
@@ -355,15 +363,17 @@ function searchSongs(query) {
 }
 
 // `readToken` gives a new one if it is told that the last one no longer works.
-function ask(path, readToken) {
-  const send = (token) => request([`url = "${api}/${path}"`, `header = "Authorization: Bearer ${token}"`])
+function ask(path, readToken, { options = [], problems = {} } = {}) {
+  const send = (token) => request([`url = "${api}/${path}"`, `header = "Authorization: Bearer ${token}"`, ...options])
   let answer = send(readToken())
   if (answer.status === 401) answer = send(readToken(true))
   if (answer.status === 200) return JSON.parse(answer.body)
+  if (answer.status === 204) return null
   throw new Error({
     403: "Spotify refused this. The account of the key needs Premium",
     404: "Spotify doesn’t give this to other programs",
     429: "Too many requests to Spotify. Try again later",
+    ...problems,
   }[answer.status] ?? "Spotify couldn’t be reached")
 }
 
@@ -488,10 +498,10 @@ function requestToken(key, onUnknown = () => {}) {
 
 function saveToken(name, status, body) {
   if (status !== 200) throw new Error("Spotify couldn’t be reached")
-  const { access_token: token, expires_in: seconds, refresh_token: refreshToken } = JSON.parse(body)
+  const { access_token: token, expires_in: seconds, refresh_token: refreshToken, scope } = JSON.parse(body)
   if (!/^[\w\-.]+$/.test(token)) throw new Error("Spotify gave an unexpected answer")
   // A minute early, so that it doesn't end while it is in use.
-  saveJSON(name, { token, expires: Date.now() + (seconds - 60) * 1000 })
+  saveJSON(name, { token, scope, expires: Date.now() + (seconds - 60) * 1000 })
   return { token, refreshToken }
 }
 
@@ -607,13 +617,86 @@ function readAccountToken(isOutdated = false) {
   return requestAccountToken(["grant_type=refresh_token", `refresh_token=${readSecret("account")}`, `client_id=${id}`])
 }
 
-const isLoggedIn = () => readKey() !== null && readSecret("account") !== null
+// Asks again if the user has not yet agreed to everything this version needs.
+function isLoggedIn() {
+  if (readKey() === null || readSecret("account") === null) return false
+  const agreed = (readJSON("account.json").scope ?? "").split(" ")
+  return scopes.split(" ").every((scope) => agreed.includes(scope))
+}
 
 function logOut() {
   forgetSecret("account")
-  for (const name of ["account.json", "playlists.json", "login.json"]) saveJSON(name, {})
+  for (const name of ["account.json", "playlists.json", "queue.json", "login.json"]) saveJSON(name, {})
   emptyFolder("playlists")
-  return { message: { text: "Sift no longer sees your playlists", style: "success" } }
+  return { message: { text: "Your account is no longer connected", style: "success" } }
+}
+
+// MARK: Queue
+
+function showQueue() {
+  const page = { type: "list", title: "Spotify Queue", placeholder: "Search what comes next", emptyText: "Nothing comes next", refresh: 2 }
+  if (!isLoggedIn()) return { view: { ...page, sections: [{ items: [loginItem()] }] } }
+  const track = readTrack()
+  if (!track) return { view: { ...page, emptyText: "Nothing is playing", sections: [] } }
+  return { view: { ...page, refresh: secondsToRefresh(track), sections: [{ title: "Next up", items: readQueue(track).map((song, index) => queueItem(song, index)) }] } }
+}
+
+function queueSection(track, controls) {
+  let songs = []
+  try {
+    songs = readQueue(track)
+  } catch {
+    // The player works without it.
+  }
+  return { title: "Next up", items: songs.slice(0, maximumQueueInPlayer).map((song, index) => queueItem(song, index, controls)) }
+}
+
+// Asked for again with every new song, and once in a while, because it can change on other devices.
+function readQueue({ uri }) {
+  const known = readJSON("queue.json")
+  if (known.uri === uri && Date.now() - known.saved < secondsQueueStays * 1000) return known.songs
+
+  // Saved before asking, so that a failed one isn't repeated with every refresh.
+  saveJSON("queue.json", { uri, saved: Date.now(), songs: known.uri === uri ? known.songs : [] })
+  const { queue } = ask("me/player/queue", readAccountToken)
+  const songs = queue.filter((song) => song?.type === "track").map(readSong)
+  downloadCovers(songs, "queue")
+  saveJSON("queue.json", { uri, saved: Date.now(), songs })
+  return songs
+}
+
+function queueItem(song, index, controls = []) {
+  const { image, lines } = songItem(song)
+  return {
+    // The same song can come twice.
+    id: `queue ${index}`,
+    image,
+    lines,
+    actions: [
+      { title: "Skip to This Song", run: ["skip", String(index + 1), song.uri] },
+      ...(controls.length ? withoutButtons(controls) : copyLink(song.uri)),
+    ],
+  }
+}
+
+function addToQueue(uri, title) {
+  if (!/^spotify:track:\w+$/.test(uri)) throw new Error("That isn’t a song")
+  ask(`me/player/queue?uri=${encodeURIComponent(uri)}`, readAccountToken, {
+    options: ['request = "POST"', 'data = ""'],
+    problems: { 404: "Play something in Spotify first" },
+  })
+  // Spotify takes a moment until it is in there.
+  delay(secondsUntilQueued)
+  saveJSON("queue.json", {})
+  return { message: { text: `Added ${title} to the queue`, style: "success" } }
+}
+
+// Playing the song itself would throw away the rest of the queue.
+function skipSongs(count, uri) {
+  const steps = Number(count)
+  if (!Number.isInteger(steps) || steps < 1 || steps > 50) throw new Error("That isn’t a song in the queue")
+  for (let step = 0; step < steps; step++) change((app) => app.nextTrack(), hasNewTrack)
+  return readTrack()?.uri === uri ? {} : failure("The queue has changed in the meantime")
 }
 
 // MARK: Playlists
@@ -678,7 +761,7 @@ function playlistItem({ id, uri, name, owner, count, coverFile }, controls = [])
       // More would not fit in the menu of the player.
       ...(controls.length ? withoutButtons(controls) : [
         { title: "Copy Link", shortcut: "cmd+shift+c", copy: { text: `https://open.spotify.com/playlist/${id}` } },
-        { title: "Disconnect Account", confirm: "Sift will no longer see your playlists.", run: ["logout"] },
+        { title: "Disconnect Account", confirm: "Sift will no longer see your playlists and what comes next.", run: ["logout"] },
       ]),
     ],
   }
@@ -728,7 +811,7 @@ function loginItem(controls = []) {
   return {
     id: "login",
     lines: [
-      { left: [{ icon: "music.note.list" }, { text: "Show your playlists" }] },
+      { left: [{ icon: "music.note.list" }, { text: "Show your playlists and what comes next" }] },
       { left: [{ text: problem ?? "Connect your Spotify account in the browser, once", color: problem ? "red" : "secondary" }] },
     ],
     actions: [{ title: "Connect Account", run: ["login"] }, ...withoutButtons(controls)],
