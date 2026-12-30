@@ -1,41 +1,36 @@
 # Spotify for Sift
 
-Controls Spotify from [Sift](https://github.com/vincenzoauricchio/sift). It talks to the Spotify app on your Mac, so it needs no login or API key.
+See what is playing in Spotify, control it, and search for songs, all in [Sift](https://github.com/vincenzoauricchio/sift). It talks to the Spotify app on your Mac, so it needs no login.
+
+- Type to search. <kbd>↩</kbd> plays the song and goes on with the rest of its album.
+- <kbd>←</kbd> previous, <kbd>→</kbd> next, and <kbd>Space</kbd> to play or pause, while the search field is empty.
+- <kbd>⌘</kbd> <kbd>K</kbd> shows everything else, such as skipping 10 seconds, shuffle, repeat, and the volume of Spotify.
+- The widget shows the current song above your favorites.
 
 ## Install
 
-1. In Sift's settings, open **Plugins** and turn on **Allow plugins**.
-2. Under **Add from Git**, paste `https://github.com/linuseing/sift-spotify` and press <kbd>↩</kbd>.
-3. Check what Sift shows you, then choose **Add**.
+You need Sift 0.8.0 or later and the Spotify app.
 
-If your version of Sift can't add plugins from Git yet, run this instead:
+1. In the plugin settings of Sift, turn on **Allow plugins** and add `https://github.com/linuseing/sift-spotify`.
+2. Turn on the **Spotify** widget there to see the current song whenever Sift opens.
+3. Search for `spotify player` in Sift. The first time, macOS asks whether `osascript` may control Spotify. That is the program that runs this plugin.
 
-```sh
-git clone https://github.com/linuseing/sift-spotify ~/.config/sift/plugins/sift-spotify
-```
+## Songs from the search
 
-The first time, macOS asks whether `osascript` may control Spotify. That is the program that runs this plugin.
+Spotify lets programs search only with a key of your own, for which the account needs Premium. Without one, <kbd>↩</kbd> opens the search in Spotify instead. To see the songs in Sift, and more songs by the current artist in the player:
 
-## Now playing
+1. Sign in to [Spotify's dashboard](https://developer.spotify.com/dashboard) and choose **Create app**. Any name works. As redirect URI, enter `http://127.0.0.1:8000/callback`. Nothing uses it.
+2. In the player in Sift, choose **Show songs right here**, and enter the Client ID and the Client Secret of that app.
 
-To see the current track whenever you open Sift, turn on **Now Playing** under **Widgets** in Sift's plugin settings. It shows the cover, title, artist, and progress, with buttons to play or pause and to change the track. From the first result, <kbd>↑</kbd> moves to it, and <kbd>↩</kbd> plays or pauses. While Spotify is closed, it isn't there.
-
-This needs a version of Sift with widgets. Everything else also works without.
-
-## Use
-
-| Search for | Get |
-|---|---|
-| `spotify player` | What is playing, with <kbd>↩</kbd> to play or pause, and next, previous, shuffle, repeat, and volume |
-| `search spotify` | A field to search in. The results open in Spotify |
-
-On the current track, <kbd>⌘</kbd> <kbd>O</kbd> shows it in Spotify and <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>C</kbd> copies its link.
+The key can only search. It can't see or change anything in your account.
 
 ## Good to know
 
-- The plugin goes online only to get the cover of the current track from Spotify. It keeps that one picture, and nothing else.
+- The key is in the keychain of your Mac. To delete it, run `security delete-generic-password -s sift-spotify`.
+- The plugin goes online only for covers and, with a key, to search and to find more songs by the current artist. Spotify limits how much a key can search.
 - If you said no when macOS asked, allow it in System Settings → Privacy & Security → Automation.
+- This project has nothing to do with Spotify. The logo belongs to them.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The player and the search follow [YouTube Music for Sift](https://github.com/RealSocius/sift-youtube-music) by RealSocius, which is based on an earlier version of this plugin.
